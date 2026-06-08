@@ -1,3 +1,30 @@
-./output
-./imgs
-./ViT_190k.pth
+# Build outputs and generated data
+output/
+imgs/
+
+# Large model files
+*.pth
+*.pt
+
+# Python cache and bytecode
+__pycache__/
+*.py[cod]
+*.pyc
+
+# TensorBoard event files
+events.out.tfevents*
+*.tfevents.*
+
+# Logs and metrics
+*.log
+logs/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Editor/IDE
+.vscode/
+.idea/
+
+# Temporary files
+*~
