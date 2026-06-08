@@ -112,6 +112,7 @@ def do_train(args, cfg):
 
 
 def main(args):
+    args.config_file = args.config_file if args.config_file else "/home/dell/ltl/LAST-ViT/cls_pretrain/conf.py"
     cfg = LazyConfig.load(args.config_file)
     cfg = LazyConfig.apply_overrides(cfg, args.opts)
     default_setup(cfg, args)
@@ -133,7 +134,7 @@ def invoke_main() -> None:
     args.dist_url = args.dist_url.replace(url, str(12399 + rint))
     launch(
         main,
-        args.num_gpus,
+        num_gpus_per_machine=1,
         num_machines=args.num_machines,
         machine_rank=args.machine_rank,
         dist_url=args.dist_url,

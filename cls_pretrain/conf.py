@@ -10,6 +10,7 @@ python tools/lazyconfig_train_net.py --config-file configs/Misc/torchvision_imag
 
 """
 
+import os
 
 import torch
 from torch import nn
@@ -63,7 +64,7 @@ class ClassificationNet(nn.Module):
 
     def forward(self, inputs):
         image, label = inputs
-        pred, _ = self.model(image.to(self.device))
+        pred, _ = self.model(image.to(self.device)) # cls_token -> pred
         if self.training:
             return F.cross_entropy(pred, label.to(self.device))
         else:
@@ -100,17 +101,60 @@ from detectron2.data.transforms import Augmentation, ResizeTransform
 
 
 class ImageNetValFolder(torch.utils.data.Dataset):
-    def __init__(self, root, transform=None):
+    def __init__(self, root, split="train", transform=None):
         self.root = root
         self.transform = transform
-        from torchvision.datasets import ImageFolder
-        self._folder = ImageFolder(root, transform=None)
+
+        prefix = "train" if split == "train" else "val"
+        split_dirs = sorted(
+            d for d in os.listdir(root)
+            if d.startswith(prefix) and os.path.isdir(os.path.join(root, d))
+        )
+        if not split_dirs:
+            raise RuntimeError(f"No {prefix}.* directories found under {root}")
+
+        classes = set()
+        split_to_classes = {}
+        for sd in split_dirs:
+            sp = os.path.join(root, sd)
+            class_dirs = sorted(
+                d for d in os.listdir(sp)
+                if os.path.isdir(os.path.join(sp, d))
+            )
+            if class_dirs:
+                split_to_classes[sd] = class_dirs
+                classes.update(class_dirs)
+
+        classes = sorted(classes)
+        class_to_idx = {c: i for i, c in enumerate(classes)}
+
+        valid_exts = tuple(ext.lower() for ext in torchvision.datasets.folder.IMG_EXTENSIONS)
+        self.samples = []
+        for sd in split_dirs:
+            if sd not in split_to_classes:
+                continue
+            sp = os.path.join(root, sd)
+            for cls_name in split_to_classes[sd]:
+                cls_path = os.path.join(sp, cls_name)
+                target = class_to_idx[cls_name]
+                for rt, _, files in os.walk(cls_path):
+                    for fname in sorted(files):
+                        if fname.lower().endswith(valid_exts):
+                            self.samples.append((os.path.join(rt, fname), target))
+
+        if not self.samples:
+            raise RuntimeError(f"No image files found under split layout at {root}")
+
+        print(
+            f"Detected split layout ({', '.join(split_dirs)}): "
+            f"{len(classes)} classes, {len(self.samples)} images."
+        )
 
     def __len__(self):
-        return len(self._folder)
+        return len(self.samples)
 
     def __getitem__(self, idx):
-        path, label = self._folder.samples[idx]
+        path, label = self.samples[idx]
         image = Image.open(path).convert('RGB')
         if self.transform:
             image = self.transform(image)
@@ -119,7 +163,7 @@ class ImageNetValFolder(torch.utils.data.Dataset):
 dataloader = OmegaConf.create()
 dataloader.train = L(build_data_loader)(
     dataset=L(ImageNetValFolder)(
-        root="/path/to/imagenet",
+        root="/home/dell/ltl/Data/dataset/imagenet100",
         split="train",
         transform=L(T.Compose)(
             transforms=[
@@ -130,7 +174,7 @@ dataloader.train = L(build_data_loader)(
             ]
         ),
     ),
-    batch_size=512,
+    batch_size=128, # origin: 512
     num_workers=8,
     training=True,
 )
@@ -138,7 +182,8 @@ dataloader.train = L(build_data_loader)(
 
 dataloader.test = L(build_data_loader)(
     dataset=L(ImageNetValFolder)(
-        root="/data/dataset/imagenet/val",
+        root="/home/dell/ltl/Data/dataset/imagenet100",
+        split="val",
         transform=L(T.Compose)(
             transforms=[
                 L(T.Resize)(size=256),
@@ -148,7 +193,7 @@ dataloader.test = L(build_data_loader)(
             ]
         ),
     ),
-    batch_size=128,
+    batch_size=32, # origin: 128
     num_workers=8,
     training=False,
 )
@@ -164,7 +209,7 @@ class dense_vit(VisionTransformer):
 
     def gaussian_kernel_1d(self, kernel_size, sigma):
         kernel = torch.exp(-0.5 * (torch.arange(-kernel_size // 2 + 1, kernel_size // 2 + 1).float() / sigma) ** 2)
-        kernel = kernel / torch.max(kernel)
+        kernel = kernel / torch.max(kernel) # normalize to 0~1
         return kernel
 
     def forward(self, x: torch.Tensor):
@@ -176,7 +221,8 @@ class dense_vit(VisionTransformer):
         batch_class_token = self.class_token.expand(n, -1, -1)
         x = torch.cat([batch_class_token, x], dim=1)
         x = self.encoder(x)
-        
+
+        # 选x本身值大且差异小（x经过低通滤波后比较）的前景patch作为代表cls_token
         if self.cached_kernel is None:
             self.cached_kernel = self.gaussian_kernel_1d(768, 768 ** 0.5).to(x.device).unsqueeze(0).unsqueeze(0)
         x_detach = x[:, 1:]

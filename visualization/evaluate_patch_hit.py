@@ -87,7 +87,7 @@ def main():
         num_layers=12, num_heads=12,
         hidden_dim=768, mlp_dim=3072,
     )
-    ckpt = torch.load(args.checkpoint, map_location="cpu")
+    ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     state_dict = ckpt.get("model", ckpt) if isinstance(ckpt, dict) else ckpt
     model.load_state_dict(state_dict, strict=False)
     model.to(device).eval()

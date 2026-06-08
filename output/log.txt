@@ -1,0 +1,528 @@
+[05/26 09:40:40] detectron2 INFO: Rank of current process: 0. World size: 1
+[05/26 09:40:41] detectron2 INFO: Environment info:
+-------------------------------  -------------------------------------------------------------------------------------------
+sys.platform                     linux
+Python                           3.11.15 (main, Mar 11 2026, 17:20:07) [GCC 14.3.0]
+numpy                            1.26.4
+detectron2                       0.6 @/home/dell/anaconda3/envs/ltl_py3.11/lib/python3.11/site-packages/detectron2
+Compiler                         GCC 11.4
+CUDA compiler                    CUDA 11.8
+detectron2 arch flags            8.6
+DETECTRON2_ENV_MODULE            <not set>
+PyTorch                          2.1.2+cu118 @/home/dell/anaconda3/envs/ltl_py3.11/lib/python3.11/site-packages/torch
+PyTorch debug build              False
+torch._C._GLIBCXX_USE_CXX11_ABI  False
+GPU available                    Yes
+GPU 0                            NVIDIA GeForce RTX 3090 (arch=8.6)
+Driver version                   535.230.02
+CUDA_HOME                        /usr/local/cuda-11.8
+Pillow                           12.2.0
+torchvision                      0.16.2+cu118 @/home/dell/anaconda3/envs/ltl_py3.11/lib/python3.11/site-packages/torchvision
+torchvision arch flags           3.5, 5.0, 6.0, 7.0, 7.5, 8.0, 8.6
+fvcore                           0.1.5.post20221221
+iopath                           0.1.9
+cv2                              Not found
+-------------------------------  -------------------------------------------------------------------------------------------
+PyTorch built with:
+  - GCC 9.3
+  - C++ Version: 201703
+  - Intel(R) oneAPI Math Kernel Library Version 2022.2-Product Build 20220804 for Intel(R) 64 architecture applications
+  - Intel(R) MKL-DNN v3.1.1 (Git Hash 64f6bcbcbab628e96f33a62c3e975f8535a7bde4)
+  - OpenMP 201511 (a.k.a. OpenMP 4.5)
+  - LAPACK is enabled (usually provided by MKL)
+  - NNPACK is enabled
+  - CPU capability usage: AVX512
+  - CUDA Runtime 11.8
+  - NVCC architecture flags: -gencode;arch=compute_50,code=sm_50;-gencode;arch=compute_60,code=sm_60;-gencode;arch=compute_70,code=sm_70;-gencode;arch=compute_75,code=sm_75;-gencode;arch=compute_80,code=sm_80;-gencode;arch=compute_86,code=sm_86;-gencode;arch=compute_37,code=sm_37;-gencode;arch=compute_90,code=sm_90
+  - CuDNN 8.7
+  - Magma 2.6.1
+  - Build settings: BLAS_INFO=mkl, BUILD_TYPE=Release, CUDA_VERSION=11.8, CUDNN_VERSION=8.7.0, CXX_COMPILER=/opt/rh/devtoolset-9/root/usr/bin/c++, CXX_FLAGS= -D_GLIBCXX_USE_CXX11_ABI=0 -fabi-version=11 -fvisibility-inlines-hidden -DUSE_PTHREADPOOL -DNDEBUG -DUSE_KINETO -DLIBKINETO_NOROCTRACER -DUSE_FBGEMM -DUSE_QNNPACK -DUSE_PYTORCH_QNNPACK -DUSE_XNNPACK -DSYMBOLICATE_MOBILE_DEBUG_HANDLE -O2 -fPIC -Wall -Wextra -Werror=return-type -Werror=non-virtual-dtor -Werror=bool-operation -Wnarrowing -Wno-missing-field-initializers -Wno-type-limits -Wno-array-bounds -Wno-unknown-pragmas -Wno-unused-parameter -Wno-unused-function -Wno-unused-result -Wno-strict-overflow -Wno-strict-aliasing -Wno-stringop-overflow -Wno-psabi -Wno-error=pedantic -Wno-error=old-style-cast -Wno-invalid-partial-specialization -Wno-unused-private-field -Wno-aligned-allocation-unavailable -Wno-missing-braces -fdiagnostics-color=always -faligned-new -Wno-unused-but-set-variable -Wno-maybe-uninitialized -fno-math-errno -fno-trapping-math -Werror=format -Werror=cast-function-type -Wno-stringop-overflow, LAPACK_INFO=mkl, PERF_WITH_AVX=1, PERF_WITH_AVX2=1, PERF_WITH_AVX512=1, TORCH_DISABLE_GPU_ASSERTS=ON, TORCH_VERSION=2.1.2, USE_CUDA=ON, USE_CUDNN=ON, USE_EXCEPTION_PTR=1, USE_GFLAGS=OFF, USE_GLOG=OFF, USE_MKL=ON, USE_MKLDNN=ON, USE_MPI=OFF, USE_NCCL=1, USE_NNPACK=ON, USE_OPENMP=ON, USE_ROCM=OFF, 
+
+[05/26 09:40:41] detectron2 INFO: Command line arguments: Namespace(config_file='cls_pretrain/conf.py', resume=False, eval_only=False, num_gpus=1, num_machines=1, machine_rank=0, dist_url='tcp://127.0.0.1:13741', opts=['dataloader.train.dataset.root=/home/dell/ltl/Data/dataset/imagenet100'])
+[05/26 09:40:41] detectron2 INFO: Contents of args.config_file=cls_pretrain/conf.py:
+"""
+An example config file to train a ImageNet classifier with detectron2.
+Model and dataloader both come from torchvision.
+This shows how to use detectron2 as a general engine for any new models and tasks.
+
+To run, use the following command:
+
+python tools/lazyconfig_train_net.py --config-file configs/Misc/torchvision_imagenet_R_50.py \
+    --num-gpus 8 dataloader.train.dataset.root=/path/to/imagenet/
+
+"""
+
+import os
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from omegaconf import OmegaConf
+import torchvision
+from torchvision.transforms import transforms as T
+from torchvision.models.resnet import ResNet, Bottleneck
+from fvcore.common.param_scheduler import MultiStepParamScheduler, CosineParamScheduler
+from detectron2.data import (
+    DatasetMapper,
+    build_detection_test_loader,
+    get_detection_dataset_dicts,
+)
+from detectron2.solver import WarmupParamScheduler
+from detectron2.solver.build import get_default_optimizer_params
+from detectron2.config import LazyCall as L
+from detectron2.model_zoo import get_config
+from detectron2.data.samplers import TrainingSampler, InferenceSampler
+from detectron2.evaluation import DatasetEvaluator
+from detectron2.utils import comm
+from PIL import Image
+
+"""
+Note: Here we put reusable code (models, evaluation, data) together with configs just as a
+proof-of-concept, to easily demonstrate what's needed to train a ImageNet classifier in detectron2.
+Writing code in configs offers extreme flexibility but is often not a good engineering practice.
+In practice, you might want to put code in your project and import them instead.
+"""
+
+
+def build_data_loader(dataset, batch_size, num_workers, training=True):
+    return torch.utils.data.DataLoader(
+        dataset,
+        sampler=(TrainingSampler if training else InferenceSampler)(len(dataset)),
+        # sampler= torch.utils.data.DistributedSampler(dataset, shuffle=True) if training else InferenceSampler(len(dataset)),
+        batch_size=batch_size,
+        num_workers=num_workers,
+        pin_memory=True,
+    )
+
+
+class ClassificationNet(nn.Module):
+    def __init__(self, model: nn.Module):
+        super().__init__()
+        self.model = model
+
+    @property
+    def device(self):
+        return list(self.model.parameters())[0].device
+
+    def forward(self, inputs):
+        image, label = inputs
+        pred, _ = self.model(image.to(self.device))
+        if self.training:
+            return F.cross_entropy(pred, label.to(self.device))
+        else:
+            return pred
+        
+class ClassificationAcc(DatasetEvaluator):
+    def reset(self):
+        self.corr_top1 = self.corr_top5 = self.total = 0
+
+    def process(self, inputs, outputs):
+        image, label = inputs
+        _, pred = outputs.topk(5, 1, largest=True, sorted=True)  # Get top-5 predictions
+        self.corr_top1 += pred[:, 0].cpu().eq(label).cpu().sum().item()  # Top-1 accuracy
+        self.corr_top5 += pred.cpu().eq(label.view(-1, 1)).cpu().sum().item()  # Top-5 accuracy
+        self.total += label.size(0)
+
+    def evaluate(self):
+        all_corr_top1_total = comm.all_gather([self.corr_top1, self.total])
+        all_corr_top5_total = comm.all_gather([self.corr_top5, self.total])
+
+        corr_top1 = sum(x[0] for x in all_corr_top1_total)
+        corr_top5 = sum(x[0] for x in all_corr_top5_total)
+        total = sum(x[1] for x in all_corr_top1_total)
+
+        accuracy_top1 = corr_top1 / total
+        accuracy_top5 = corr_top5 / total
+
+        return {"top1_accuracy": accuracy_top1, "top5_accuracy": accuracy_top5}
+
+
+# --- End of code that could be in a project and be imported
+from fvcore.transforms.transform import Transform
+from detectron2.data.transforms import Augmentation, ResizeTransform
+
+
+class ImageNetValFolder(torch.utils.data.Dataset):
+    def __init__(self, root, split="train", transform=None):
+        self.root = root
+        self.transform = transform
+
+        prefix = "train" if split == "train" else "val"
+        split_dirs = sorted(
+            d for d in os.listdir(root)
+            if d.startswith(prefix) and os.path.isdir(os.path.join(root, d))
+        )
+        if not split_dirs:
+            raise RuntimeError(f"No {prefix}.* directories found under {root}")
+
+        classes = set()
+        split_to_classes = {}
+        for sd in split_dirs:
+            sp = os.path.join(root, sd)
+            class_dirs = sorted(
+                d for d in os.listdir(sp)
+                if os.path.isdir(os.path.join(sp, d))
+            )
+            if class_dirs:
+                split_to_classes[sd] = class_dirs
+                classes.update(class_dirs)
+
+        classes = sorted(classes)
+        class_to_idx = {c: i for i, c in enumerate(classes)}
+
+        valid_exts = tuple(ext.lower() for ext in torchvision.datasets.folder.IMG_EXTENSIONS)
+        self.samples = []
+        for sd in split_dirs:
+            if sd not in split_to_classes:
+                continue
+            sp = os.path.join(root, sd)
+            for cls_name in split_to_classes[sd]:
+                cls_path = os.path.join(sp, cls_name)
+                target = class_to_idx[cls_name]
+                for rt, _, files in os.walk(cls_path):
+                    for fname in sorted(files):
+                        if fname.lower().endswith(valid_exts):
+                            self.samples.append((os.path.join(rt, fname), target))
+
+        if not self.samples:
+            raise RuntimeError(f"No image files found under split layout at {root}")
+
+        print(
+            f"Detected split layout ({', '.join(split_dirs)}): "
+            f"{len(classes)} classes, {len(self.samples)} images."
+        )
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        path, label = self.samples[idx]
+        image = Image.open(path).convert('RGB')
+        if self.transform:
+            image = self.transform(image)
+        return image, label
+
+dataloader = OmegaConf.create()
+dataloader.train = L(build_data_loader)(
+    dataset=L(ImageNetValFolder)(
+        root="/home/dell/ltl/Data/dataset/imagenet100",
+        split="train",
+        transform=L(T.Compose)(
+            transforms=[
+                L(T.RandomResizedCrop)(size=224),
+                L(T.RandomHorizontalFlip)(),
+                T.ToTensor(),
+                L(T.Normalize)(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+            ]
+        ),
+    ),
+    batch_size=128, # origin: 512
+    num_workers=8,
+    training=True,
+)
+
+
+dataloader.test = L(build_data_loader)(
+    dataset=L(ImageNetValFolder)(
+        root="/home/dell/ltl/Data/dataset/imagenet100",
+        split="val",
+        transform=L(T.Compose)(
+            transforms=[
+                L(T.Resize)(size=256),
+                L(T.CenterCrop)(size=224),
+                T.ToTensor(),
+                L(T.Normalize)(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+            ]
+        ),
+    ),
+    batch_size=32, # origin: 128
+    num_workers=8,
+    training=False,
+)
+
+
+dataloader.evaluator = L(ClassificationAcc)()
+from torchvision.models.vision_transformer import VisionTransformer, ViT_B_16_Weights
+
+class dense_vit(VisionTransformer):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cached_kernel = None
+
+    def gaussian_kernel_1d(self, kernel_size, sigma):
+        kernel = torch.exp(-0.5 * (torch.arange(-kernel_size // 2 + 1, kernel_size // 2 + 1).float() / sigma) ** 2)
+        kernel = kernel / torch.max(kernel)
+        return kernel
+
+    def forward(self, x: torch.Tensor):
+        # Reshape and permute the input tensor
+        x = self._process_input(x)
+        n = x.shape[0]
+
+        # Expand the class token to the full batch
+        batch_class_token = self.class_token.expand(n, -1, -1)
+        x = torch.cat([batch_class_token, x], dim=1)
+        x = self.encoder(x)
+        
+        if self.cached_kernel is None:
+            self.cached_kernel = self.gaussian_kernel_1d(768, 768 ** 0.5).to(x.device).unsqueeze(0).unsqueeze(0)
+        x_detach = x[:, 1:]
+        x = torch.fft.fft(x[:, 1:], dim=-1)
+        gs_k = self.cached_kernel.to(x.device)
+        x = torch.fft.fftshift(x, dim=-1)
+        x = x * (gs_k)
+        x = torch.fft.ifftshift(x, dim=-1)
+        x = torch.fft.ifft(x, dim=-1).real
+        diff =  x_detach / torch.abs(x - x_detach) 
+        _, indices = torch.topk(diff, k=1, dim=1, largest=True)
+        sel_p = torch.gather(x_detach, 1, indices)
+        cls_token = torch.mean(sel_p, dim=1)
+        logits = self.heads(cls_token)
+        return logits, x_detach
+
+
+# VIT-B-16
+model = L(ClassificationNet)(
+    model=L(dense_vit)(
+    image_size=224,
+    patch_size=16, 
+    num_layers=12,
+    num_heads=12,
+    hidden_dim=768,
+    mlp_dim=3072)
+)
+
+
+optimizer = L(torch.optim.AdamW)(
+    params=L(get_default_optimizer_params)(),
+    lr=0.001,
+    weight_decay=0.3,
+    betas=(0.9, 0.95),
+)
+
+# optimizer = L(torch.optim.SGD)(
+
+lr_multiplier = L(WarmupParamScheduler)(
+    scheduler=L(CosineParamScheduler)(
+        start_value=1, end_value=0.001
+    ),
+    warmup_length=1 / 100,
+    warmup_factor=0.1,
+)
+
+
+vit_weights = ViT_B_16_Weights.IMAGENET1K_V1
+
+train = get_config("common/train.py").train
+train.max_iter = 100 * 1281167 // 512 // 8
+train.output_dir = "output"
+train.checkpointer['period'] = 3000
+
+
+
+[05/26 09:40:41] d2.config.lazy WARNING: The config contains objects that cannot serialize to a valid yaml. output/config.yaml is human-readable but cannot be loaded.
+[05/26 09:40:41] d2.config.lazy WARNING: Config is saved using cloudpickle at output/config.yaml.pkl.
+[05/26 09:40:41] detectron2 INFO: Full config saved to output/config.yaml
+[05/26 09:40:41] d2.utils.env INFO: Using a generated random seed 44158490
+[05/26 09:40:43] detectron2 INFO: Model:
+ClassificationNet(
+  (model): dense_vit(
+    (conv_proj): Conv2d(3, 768, kernel_size=(16, 16), stride=(16, 16))
+    (encoder): Encoder(
+      (dropout): Dropout(p=0.0, inplace=False)
+      (layers): Sequential(
+        (encoder_layer_0): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_1): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_2): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_3): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_4): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_5): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_6): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_7): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_8): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_9): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_10): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+        (encoder_layer_11): EncoderBlock(
+          (ln_1): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (self_attention): MultiheadAttention(
+            (out_proj): NonDynamicallyQuantizableLinear(in_features=768, out_features=768, bias=True)
+          )
+          (dropout): Dropout(p=0.0, inplace=False)
+          (ln_2): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+          (mlp): MLPBlock(
+            (0): Linear(in_features=768, out_features=3072, bias=True)
+            (1): GELU(approximate='none')
+            (2): Dropout(p=0.0, inplace=False)
+            (3): Linear(in_features=3072, out_features=768, bias=True)
+            (4): Dropout(p=0.0, inplace=False)
+          )
+        )
+      )
+      (ln): LayerNorm((768,), eps=1e-06, elementwise_affine=True)
+    )
+    (heads): Sequential(
+      (head): Linear(in_features=768, out_features=1000, bias=True)
+    )
+  )
+)
+[05/26 09:40:44] d2.checkpoint.detection_checkpoint INFO: [DetectionCheckpointer] Loading from  ...
+[05/26 09:40:44] fvcore.common.checkpoint INFO: No checkpoint found. Initializing model from scratch
+[05/26 09:40:44] d2.engine.train_loop INFO: Starting training from iteration 0
+[05/26 09:45:12] d2.utils.events INFO:  eta: 8:15:57  iter: 19  total_loss: 5.886    time: 10.0828  last_time: 0.9491  data_time: 12.3095  last_data_time: 0.0003   lr: 0.00015466  max_mem: 17057M
+[05/26 09:46:28] d2.engine.hooks INFO: Overall training speed: 22 iterations in 0:04:17 (11.6927 s / it)
+[05/26 09:46:28] d2.engine.hooks INFO: Total training time: 0:04:17 (0:00:00 on hooks)
+[05/26 09:46:28] d2.utils.events INFO:  eta: 8:15:54  iter: 24  total_loss: 5.453    time: 8.4290  last_time: 0.9520  data_time: 8.2273  last_data_time: 0.0003   lr: 0.00016616  max_mem: 17057M
