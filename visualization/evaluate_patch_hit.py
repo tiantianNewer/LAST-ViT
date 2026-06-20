@@ -1,18 +1,16 @@
 """
 Evaluate whether the highest-scoring patch falls inside the ground-truth object bbox.
-
-Usage:
-    python evaluate_patch_hit.py \
-        --checkpoint ViT_190k.pth \
-        --imagenet-root /path/to/imagenet
 """
 
 import argparse
 import torch
+from torchvision import transforms
 import numpy as np
 from tqdm import tqdm
 from patch_score import DenseViT
-from imagenet_dataloader import get_imagenet_val_dataloader
+from dataloader.imagenet import get_imagenet_val_dataloader
+from dataloader.CUB import get_cub_dataloader
+from dataloader.fgvc import get_fgvc_aircraft_dataloader
 
 
 def bbox_to_patch_set(bbox, original_width, original_height,
@@ -33,7 +31,7 @@ def bbox_to_patch_set(bbox, original_width, original_height,
     xf_max = max(0, min(224, xmax * scale - crop_l))
     yf_max = max(0, min(224, ymax * scale - crop_t))
 
-    n = image_size // patch_size
+    n = image_size // patch_size # 每行偏移n个patch
     indices = set()
     for py in range(int(yf_min // patch_size), min(int(yf_max // patch_size) + 1, n)):
         for px in range(int(xf_min // patch_size), min(int(xf_max // patch_size) + 1, n)):
@@ -70,16 +68,32 @@ def evaluate(model, dataloader, device):
 
 def main():
     parser = argparse.ArgumentParser(description="LAST-ViT Patch-BBox Hit Ratio Evaluation")
-    parser.add_argument("--checkpoint", type=str, required=True, help="Path to model checkpoint")
+    parser.add_argument("--checkpoint", type=str, help="Path to model checkpoint")
+
+    ## Dataset options (imagenet/cub/fgvc)
+    # ImageNet
     parser.add_argument("--imagenet-root", type=str, default=None, help="ImageNet root directory")
     parser.add_argument("--imagenet-label-dir", type=str, default=None)
     parser.add_argument("--imagenet-meta", type=str, default=None)
+
+    # CUB-200-2011
+    parser.add_argument("--cub-root", type=str, default=None,
+                        help="CUB-200-2011 root directory (e.g. /path/to/CUB_200_2011)")
+    parser.add_argument("--no-cub-train", action="store_false", dest="cub_train", default=True,
+                        help="Use CUB training split instead of test split")
+
+    # FGVC-Aircraft
+    parser.add_argument("--fgvc-data-dir", type=str, default=None,
+                        help="FGVC-Aircraft data directory (e.g. /path/to/fgvc-aircraft-2013b)")
+    parser.add_argument("--fgvc-split", type=str, default="train",
+                        choices=["train", "val", "test"],
+                        help="FGVC-Aircraft split to evaluate on (default: train)")
+
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=4)
-    parser.add_argument("--device", type=str, default=None)
     args = parser.parse_args()
 
-    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # Build model
     model = DenseViT(
@@ -88,6 +102,8 @@ def main():
         hidden_dim=768, mlp_dim=3072,
     )
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    # ckpt = torch.hub.load_state_dict_from_url(url="https://dl.fbaipublicfiles.com/dino/" + "dino_vitbase16_pretrain/dino_vitbase16_pretrain.pth",
+    #                                           map_location="cpu", weights_only=False)
     state_dict = ckpt.get("model", ckpt) if isinstance(ckpt, dict) else ckpt
     model.load_state_dict(state_dict, strict=False)
     model.to(device).eval()
@@ -95,12 +111,20 @@ def main():
 
     # Build dataloader
     dl_kwargs = dict(
+        transform = transforms.Compose([
+            transforms.Resize(256),
+            transforms.CenterCrop(224),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                                std=[0.229, 0.224, 0.225])
+        ]),
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         return_bbox=True,
-        filter_multi_objects=True,
+        filter_bbox=False,
         shuffle=False,
     )
+    
     if args.imagenet_root:
         from pathlib import Path
         root = Path(args.imagenet_root)
@@ -109,8 +133,24 @@ def main():
             dl_kwargs["val_label_dir"] = args.imagenet_label_dir
         if args.imagenet_meta:
             dl_kwargs["meta_file"] = args.imagenet_meta
+        dataloader = get_imagenet_val_dataloader(**dl_kwargs)
+        print(f"Dataset: ImageNet (val_dir={dl_kwargs.get('val_dir')})")
 
-    dataloader = get_imagenet_val_dataloader(**dl_kwargs)
+    elif args.cub_root:
+        dl_kwargs["root_dir"] = args.cub_root
+        dl_kwargs["is_train"] = args.cub_train
+        dataloader = get_cub_dataloader(**dl_kwargs)
+        split_name = "train" if args.cub_train else "test"
+        print(f"Dataset: CUB-200-2011 (root_dir={args.cub_root}, split={split_name})")
+
+    elif args.fgvc_data_dir:
+        dl_kwargs["data_dir"] = args.fgvc_data_dir
+        dl_kwargs["split"] = args.fgvc_split
+        dataloader = get_fgvc_aircraft_dataloader(**dl_kwargs)
+        print(f"Dataset: FGVC-Aircraft (data_dir={args.fgvc_data_dir}, split={args.fgvc_split})")
+
+    else:
+        raise ValueError("Please specify a dataset to evaluate on (e.g. --imagenet-root / --cub-root / --fgvc-data-dir)")
 
     hit, total = evaluate(model, dataloader, device)
     ratio = hit / total * 100 if total > 0 else 0.0

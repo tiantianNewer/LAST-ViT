@@ -88,7 +88,9 @@ Evaluate whether the highest-scoring patch from LAST-ViT falls inside the ground
 ```bash
 python visualization/evaluate_patch_hit.py \
     --checkpoint ViT_190k.pth \
-    --imagenet-root /path/to/imagenet \
+    # --imagenet-root /path/to/imagenet \
+    --cub-root /path/to/CUB \
+    # --aircraft-root /path/to/fgvc-aircraft-2013b \
     --batch-size 32
 ```
 

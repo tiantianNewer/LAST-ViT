@@ -63,11 +63,22 @@ def do_train(args, cfg):
                 ddp (dict)
     """
     model = instantiate(cfg.model)
-    
+
     logger = logging.getLogger("detectron2")
     logger.info("Model:\n{}".format(model))
     model.to(cfg.train.device)
-
+    '''
+    # Load pretrained ViT weights when no init_checkpoint is specified,instead of random initialization
+    if not cfg.train.init_checkpoint:
+        from torchvision.models.vision_transformer import ViT_B_16_Weights
+        vit_state_dict = ViT_B_16_Weights.IMAGENET1K_V1.get_state_dict()
+        # model is ClassificationNet; model.model is the actual dense_vit (VisionTransformer)
+        missing, unexpected = model.model.load_state_dict(vit_state_dict, strict=False)
+        logger.info(
+            f"Loaded pretrained ViT_B_16_Weights.IMAGENET1K_V1. "
+            f"Missing keys: {len(missing)}, Unexpected keys: {len(unexpected)}"
+        )
+    '''
     cfg.optimizer.params.model = model
     optim = instantiate(cfg.optimizer)
 

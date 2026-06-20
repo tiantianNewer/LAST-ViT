@@ -277,4 +277,3 @@ train.max_iter = 100 * 1281167 // 512 // 8
 train.output_dir = "output"
 train.checkpointer['period'] = 3000
 
-

@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-# Train LAST-ViT on ImageNet (8 GPUs)
+# Train LAST-ViT on ImageNet (1 GPU)
 python cls_pretrain/lazy_train.py
 
 # Evaluate a checkpoint (1 GPU)
@@ -24,13 +24,12 @@ python visualization/evaluate_patch_hit.py \
 
 # Visualize patch score distribution (Figure 2a style)
 python visualization/visualize_patch_score_distribution.py \
+    --dataset cub \
     --model-kind lastvit \
     --checkpoint ViT_190k.pth \
-    --imagenet-val-dir /path/to/imagenet/val \
-    --label-dir /path/to/labels \
-    --mask-cache-dir /path/to/cache \
-    --output-plot dist.png \
-    --output-json dist.json
+    --cub-root /path/to/cub \
+    --output-plot CUB_dist.png \
+    --output-json CUB_dist.json
 
 # Visualize token selection patterns
 python visualization/visualize_token_selection.py \
@@ -41,8 +40,15 @@ python visualization/visualize_token_selection.py \
 
 ## Dependencies
 
-- torch 2.1.2+cu118, torchvision 0.16.2+cu118
-- **detectron2** must be installed separately from source (not on PyPI)
+- torch 2.12.0+cu13, torchvision 0.27.0+cu13
+- **detectron2** must be installed separately from source (not on PyPI).
+  On this machine, compilers (gcc/g++/nvcc/as) silently fail to produce `.o` files on ext4
+  because `/usr/bin/opentr` (enterprise security software) intercepts filesystem writes on ext4.
+  **Fix:** use `sudo` (opentr allows root):
+  ```bash
+  cd /path/to/detectron2
+  sudo -E env "PATH=$PATH" pip install -e . --no-build-isolation
+  ```
 - Full list in `cls_pretrain/requirements.txt`
 
 ## Architecture
@@ -57,9 +63,13 @@ python visualization/visualize_token_selection.py \
 
   - `patch_score.py`: `DenseViT` model wrapper exposing patch tokens and cosine-similarity patch scores. Used by `evaluate_patch_hit.py`.
   - `evaluate_patch_hit.py`: Evaluates whether the highest-scoring patch falls inside the ground-truth bounding box.
-  - `imagenet_dataloader.py`: `ImageNetValDataset` with XML bbox annotation parsing, single-object filtering, and optional SAM2 mask loading.
   - `visualize_patch_score_distribution.py`: Foreground/background patch-score distributions using SAM2-refined masks. Contains a standalone `LASTAggregator` module implementing the frequency-domain selection.
   - `visualize_token_selection.py`: Token selection frequency analysis across different k values, with heatmap and mask-overlay visualization.
+  - **`dataloader/`** — Per-dataset DataLoader modules
+
+    - `imagenet.py`: `ImageNetValDataset` with XML bbox annotation parsing, single-object filtering, and optional SAM2 mask loading.
+    - `CUB.py`: `CUBDataset` for CUB-200-2011 — parses txt-based bbox/class/split annotations; same interface as ImageNet.
+    - `fgvc.py`: `FGVCAircraftDataset` for FGVC-Aircraft — parses txt-based bbox/variant labels; supports train/val/test splits. same interface as ImageNet.
 
 ### LAST-ViT Core Mechanism
 

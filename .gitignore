@@ -11,20 +11,12 @@ __pycache__/
 *.py[cod]
 *.pyc
 
-# TensorBoard event files
-events.out.tfevents*
-*.tfevents.*
-
 # Logs and metrics
 *.log
 logs/
 
-# Jupyter
-.ipynb_checkpoints/
-
-# Editor/IDE
+# Editor
 .vscode/
-.idea/
 
 # Temporary files
 *~

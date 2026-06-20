@@ -54,9 +54,7 @@ class DenseViT(VisionTransformer):
             'cls_token': cls_token,
             'patch_tokens': patch_tokens,
             'logits': logits,
-            'patch_scores': patch_scores,
-            'num_patches': patch_tokens.shape[1],
-            'hidden_dim': self.hidden_dim,
+            'patch_scores': patch_scores
         }
 
     def _compute_patch_scores(

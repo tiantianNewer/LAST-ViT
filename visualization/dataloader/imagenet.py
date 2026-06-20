@@ -34,10 +34,10 @@ class ImageNetValDataset(Dataset):
 
     def __init__(
         self,
-        val_dir: str = "/2024233235/imagenet/val",
-        val_label_dir: str = "/2024233235/imagenet/val_label/val",
-        meta_file: str = "/2024233235/imagenet/meta/val.txt",
-        transform: Optional[transforms.Compose] = None,
+        val_dir: str,
+        val_label_dir: str,
+        meta_file: str,
+        transform: transforms.Compose,
         return_bbox: bool = True,
         filter_multi_objects: bool = True,
         mask_dir: Optional[str] = None,
@@ -220,10 +220,7 @@ class ImageNetValDataset(Dataset):
         original_image = Image.open(image_path).convert('RGB')
         orig_w, orig_h = original_image.size
 
-        if self.transform is not None:
-            image = self.transform(original_image)
-        else:
-            image = transforms.ToTensor()(original_image)
+        image = self.transform(original_image)
 
         result = {
             'image': image,
@@ -251,15 +248,14 @@ class ImageNetValDataset(Dataset):
                 original_mask = np.load(mask_path)
                 mask_pil = Image.fromarray(original_mask * 255)
 
-                if self.transform is not None:
-                    for t in self.transform.transforms:
-                        if isinstance(t, transforms.Resize):
-                            mask_pil = transforms.functional.resize(
-                                mask_pil, t.size,
-                                interpolation=transforms.InterpolationMode.NEAREST
-                            )
-                        elif isinstance(t, transforms.CenterCrop):
-                            mask_pil = transforms.functional.center_crop(mask_pil, t.size)
+                for t in self.transform.transforms:
+                    if isinstance(t, transforms.Resize):
+                        mask_pil = transforms.functional.resize(
+                            mask_pil, t.size,
+                            interpolation=transforms.InterpolationMode.NEAREST
+                        )
+                    elif isinstance(t, transforms.CenterCrop):
+                        mask_pil = transforms.functional.center_crop(mask_pil, t.size)
 
                 mask = torch.from_numpy(np.array(mask_pil)).float() / 255.0
                 mask = (mask > 0.5).float()
@@ -323,12 +319,12 @@ def collate_fn_with_masks(batch):
 
 
 def get_imagenet_val_dataloader(
+    val_dir: str,
+    val_label_dir: str,
+    meta_file: str,
+    transform: transforms.Compose,
     batch_size: int = 32,
     num_workers: int = 4,
-    val_dir: str = "/2024233235/imagenet/val",
-    val_label_dir: str = "/2024233235/imagenet/val_label/val",
-    meta_file: str = "/2024233235/imagenet/meta/val.txt",
-    transform: Optional[transforms.Compose] = None,
     return_bbox: bool = True,
     filter_multi_objects: bool = True,
     shuffle: bool = False,
@@ -354,14 +350,6 @@ def get_imagenet_val_dataloader(
     Returns:
         A PyTorch DataLoader.
     """
-    if transform is None:
-        transform = transforms.Compose([
-            transforms.Resize(256),
-            transforms.CenterCrop(224),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                               std=[0.229, 0.224, 0.225])
-        ])
 
     dataset = ImageNetValDataset(
         val_dir=val_dir,

@@ -2,8 +2,10 @@
 """
 Visualize Figure 2a style patch-score distributions with SAM2-refined masks.
 
+Supports ImageNet-1k, CUB-200-2011, and FGVC-Aircraft datasets.
+
 The script:
-1. Loads ImageNet validation images with single-object bbox annotations.
+1. Loads validation/test images with single-object bbox annotations.
 2. Uses cached SAM2 masks or bbox-prompted SAM2 refinement as the foreground proxy.
 3. Marks a patch as foreground only when most of the patch lies inside the mask.
 4. Plots foreground/background patch-score distributions for either a naive CLS ViT
@@ -24,7 +26,6 @@ from __future__ import annotations
 import argparse
 import json
 import pickle
-import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass
@@ -143,10 +144,10 @@ class LASTAggregator(nn.Module):
         low_pass_tokens = self.low_pass_filter(patch_tokens)
         stability_scores = self.stability_score(patch_tokens, low_pass_tokens)
         topk = min(self.topk, num_patches)
-        _, selected_indices = torch.topk(stability_scores, k=topk, dim=1, largest=True)
+        _, selected_indices = torch.topk(stability_scores, k=topk, dim=1, largest=True) # 遍历hidden_dim,在patch维度选最大的
         selected_tokens = torch.gather(patch_tokens, 1, selected_indices)
         pooled = selected_tokens.mean(dim=1)
-        vote_counts = self._vote_counts(selected_indices, num_patches)
+        vote_counts = self._vote_counts(selected_indices, num_patches) # 每个patch被hidden_dim个通道选中的次数
         return {
             "cls_token": pooled,
             "vote_counts": vote_counts,
@@ -236,51 +237,28 @@ class ImageNetBBoxDataset(Dataset):
 
 
 class Sam2Refiner:
-    """Thin SAM2 wrapper for bbox-prompted mask refinement."""
+    """Thin SAM2 wrapper for bbox-prompted mask refinement (official sam2 repo)."""
 
-    def __init__(self, model_id: str, device: str, transformers_overlay: str = "") -> None:
-        if transformers_overlay:
-            overlay_path = Path(transformers_overlay)
-            if not overlay_path.exists():
-                raise FileNotFoundError(f"Transformers overlay not found: {overlay_path}")
-            if str(overlay_path) not in sys.path:
-                sys.path.insert(0, str(overlay_path))
+    def __init__(self, model_id: str, device: str) -> None:
+        from sam2.build_sam import build_sam2_hf
+        from sam2.sam2_image_predictor import SAM2ImagePredictor
 
-        try:
-            from transformers import Sam2Model, Sam2Processor
-        except ImportError as exc:
-            raise ImportError(
-                "Sam2Model/Sam2Processor unavailable. "
-                "Install a compatible transformers package or pass --transformers-overlay."
-            ) from exc
-
-        self.processor = Sam2Processor.from_pretrained(model_id)
-        self.model = Sam2Model.from_pretrained(model_id).to(device)
+        model = build_sam2_hf(model_id=model_id, device=device)
+        self.predictor = SAM2ImagePredictor(model)
         self.device = device
 
     @torch.inference_mode()
     def predict(self, image: Image.Image, bbox: tuple[float, float, float, float]) -> np.ndarray:
         """Predict the best SAM2 mask for a single bbox prompt."""
-        inputs = self.processor(
-            images=image,
-            input_boxes=[[[float(coord) for coord in bbox]]],
-            return_tensors="pt",
-        ).to(self.device)
-        outputs = self.model(**inputs)
-        masks = self.processor.post_process_masks(
-            outputs.pred_masks.cpu(),
-            inputs["original_sizes"].cpu(),
+        image_np = np.array(image.convert("RGB"))
+        self.predictor.set_image(image_np)
+        box_np = np.array(bbox, dtype=np.float32)
+        masks, scores, _ = self.predictor.predict(
+            box=box_np,
+            multimask_output=False,
         )
-        mask_tensor = masks[0]
-        while mask_tensor.ndim > 3:
-            mask_tensor = mask_tensor[0]
-        if mask_tensor.ndim == 2:
-            return (mask_tensor > 0).cpu().numpy().astype(np.uint8)
-
-        scores = outputs.iou_scores.detach().cpu().reshape(-1)
-        num_candidates = mask_tensor.shape[0]
-        best_idx = int(scores[:num_candidates].argmax().item()) if scores.numel() else 0
-        return (mask_tensor[best_idx] > 0).cpu().numpy().astype(np.uint8)
+        # masks shape: (1, H, W) with multimask_output=False
+        return (masks[0] > 0).astype(np.uint8)
 
 
 def parse_args() -> argparse.Namespace:
@@ -288,13 +266,22 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Visualize Figure 2a style foreground/background patch-score distributions with SAM2 masks."
     )
+    parser.add_argument("--dataset", type=str, choices=["imagenet", "cub", "fgvc"], default="imagenet")
     parser.add_argument("--model-kind", type=str, choices=["lastvit", "supervised_cls"], default="lastvit")
     parser.add_argument("--checkpoint", type=str, default="")
-    parser.add_argument("--imagenet-val-dir", type=str, required=True)
-    parser.add_argument("--label-dir", type=str, required=True)
-    parser.add_argument("--mask-cache-dir", type=str, required=True)
-    parser.add_argument("--transformers-overlay", type=str, default="")
-    parser.add_argument("--sam-model-id", type=str, default="facebook/sam2.1-hiera-small")
+    parser.add_argument("--imagenet-val-dir", type=str, default="",
+                        help="Required when dataset=imagenet: path to ImageNet val images.")
+    parser.add_argument("--label-dir", type=str, default="",
+                        help="Required when dataset=imagenet: path to ImageNet val XML annotations.")
+    parser.add_argument("--cub-root", type=str, default="",
+                        help="Required when dataset=cub: root dir of CUB_200_2011.")
+    parser.add_argument("--fgvc-root", type=str, default="",
+                        help="Required when dataset=fgvc: root dir of FGVC-Aircraft.")
+    parser.add_argument("--mask-cache-dir", type=str, required=True,
+                        help="Directory to cache SAM2-generated .npy mask files. "
+                             "Cached masks are loaded by image name to skip repeated SAM2 inference.")
+    parser.add_argument("--sam-model-id", type=str, default="facebook/sam2.1-hiera-small",
+                        help="HuggingFace model ID for SAM 2.1 (used with official sam2 repo via build_sam2_hf).")
     parser.add_argument("--skip-sam2", action="store_true")
     parser.add_argument("--force-sam2", action="store_true")
     parser.add_argument("--write-mask-cache", action="store_true")
@@ -423,16 +410,6 @@ def normalize_state_dict_keys(state_dict: dict[str, torch.Tensor]) -> dict[str, 
     return normalized
 
 
-def load_checkpoint(path: str) -> Any:
-    """Load a checkpoint while tolerating older pickle-style payloads."""
-    try:
-        return torch.load(path, map_location="cpu", weights_only=False)
-    except TypeError:
-        return torch.load(path, map_location="cpu")
-    except pickle.UnpicklingError:
-        return torch.load(path, map_location="cpu", weights_only=False)
-
-
 def build_model(model_kind: str, checkpoint_path: str, device: str) -> tuple[DenseViT, dict[str, Any]]:
     """Build either the naive CLS baseline or the released LAST-ViT model."""
     config = {
@@ -460,7 +437,7 @@ def build_model(model_kind: str, checkpoint_path: str, device: str) -> tuple[Den
     if not checkpoint_path:
         raise ValueError("--checkpoint is required when model-kind=lastvit.")
 
-    checkpoint = load_checkpoint(checkpoint_path)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     state_dict = checkpoint.get("model", checkpoint) if isinstance(checkpoint, dict) else checkpoint
     if not isinstance(state_dict, dict):
         raise TypeError(f"Unsupported checkpoint payload: {type(state_dict)!r}")
@@ -505,7 +482,7 @@ def mask_to_patch_indices(mask: torch.Tensor, patch_size: int, majority_ratio: f
     grid_w = width // patch_size
     patches = mask.view(grid_h, patch_size, grid_w, patch_size)
     covered = patches.sum(dim=(1, 3)).float() / float(patch_size * patch_size)
-    active = covered > majority_ratio
+    active = covered > majority_ratio # 通过patch内像素投票决定前景或背景
     indices = torch.nonzero(active, as_tuple=False)
     if indices.numel() == 0:
         return np.empty((0,), dtype=np.int64)
@@ -571,12 +548,12 @@ def resolve_mask(
     refiner_holder: dict[str, Any],
     sam_model_id: str,
     device: str,
-    transformers_overlay: str,
 ) -> tuple[np.ndarray | None, str]:
     """Load a cached mask when available, otherwise refine it with SAM2."""
     cache_path = None
     if mask_cache_dir is not None:
-        cache_path = mask_cache_dir / image_name.replace(".JPEG", ".npy")
+        # cache_path = mask_cache_dir / image_name.replace(".JPEG", ".npy")
+        cache_path = mask_cache_dir / f"{Path(image_name).stem}.npy"
         if use_cache and cache_path.exists():
             return np.load(cache_path), "cache"
 
@@ -587,7 +564,6 @@ def resolve_mask(
         refiner_holder["refiner"] = Sam2Refiner(
             model_id=sam_model_id,
             device=device,
-            transformers_overlay=transformers_overlay,
         )
 
     image = Image.open(image_path).convert("RGB")
@@ -610,7 +586,6 @@ def collect_distributions(
     sam_model_id: str,
     device: str,
     majority_ratio: float,
-    transformers_overlay: str,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Collect normalized foreground/background patch scores over the dataset."""
     patch_size = model.patch_size
@@ -645,7 +620,6 @@ def collect_distributions(
                 refiner_holder=refiner_holder,
                 sam_model_id=sam_model_id,
                 device=device,
-                transformers_overlay=transformers_overlay,
             )
             mask_sources[mask_source] += 1
             if mask is None:
@@ -662,7 +636,7 @@ def collect_distributions(
             if patch_indices.size == 0:
                 num_images_skipped += 1
                 continue
-
+            # scores:[batch_size, patch_num]
             all_indices = np.arange(scores.shape[1], dtype=np.int64)
             background_mask = np.ones(scores.shape[1], dtype=bool)
             background_mask[patch_indices] = False
@@ -704,20 +678,65 @@ def main() -> None:
     if args.model_kind == "lastvit" and not args.checkpoint:
         raise ValueError("--checkpoint is required when --model-kind=lastvit.")
 
-    val_dir = Path(args.imagenet_val_dir)
-    label_dir = Path(args.label_dir)
     mask_cache_dir = Path(args.mask_cache_dir)
+    dataset_type = args.dataset
 
-    print("Discovering ImageNet validation samples...")
-    samples = discover_samples(
-        val_dir=val_dir,
-        label_dir=label_dir,
-        max_bbox_area_ratio=args.max_bbox_area_ratio,
-        limit=args.limit,
-    )
-    print(f"Collected {len(samples)} valid single-object samples.")
+    # ------------------------------------------------------------------
+    #  Dataset-specific setup
+    # ------------------------------------------------------------------
+    if dataset_type == "imagenet":
+        if not args.imagenet_val_dir or not args.label_dir:
+            raise ValueError("--imagenet-val-dir and --label-dir are required for dataset=imagenet.")
+        val_dir = Path(args.imagenet_val_dir)
+        label_dir = Path(args.label_dir)
 
-    dataset = ImageNetBBoxDataset(samples=samples, transform=build_transform())
+        print("Discovering ImageNet validation samples...")
+        samples = discover_samples(
+            val_dir=val_dir,
+            label_dir=label_dir,
+            max_bbox_area_ratio=args.max_bbox_area_ratio,
+            limit=args.limit,
+        )
+        print(f"Collected {len(samples)} valid single-object samples.")
+
+        dataset = ImageNetBBoxDataset(samples=samples, transform=build_transform())
+        samples_by_name = {sample.image_name: sample for sample in samples}
+        dataset_name = "ImageNet-1k"
+
+    elif dataset_type == "cub":
+        if not args.cub_root:
+            raise ValueError("--cub-root is required for dataset=cub.")
+        from dataloader.CUB import CUBBBoxDataset
+
+        dataset = CUBBBoxDataset(
+            root_dir=args.cub_root,
+            transform=build_transform(),
+            is_train=False,
+            filter_bbox=False
+        )
+        if args.limit > 0:
+            dataset.image_list = dataset.image_list[:args.limit]
+        samples_by_name = dataset.get_samples_by_name()
+        dataset_name = "CUB-200-2011"
+
+    elif dataset_type == "fgvc":
+        if not args.fgvc_root:
+            raise ValueError("--fgvc-root is required for dataset=fgvc.")
+        from dataloader.fgvc import FGVCAircraftBBoxDataset
+
+        dataset = FGVCAircraftBBoxDataset(
+            data_dir=args.fgvc_root,
+            transform=build_transform(),
+            split="test",
+        )
+        if args.limit > 0:
+            dataset.image_list = dataset.image_list[:args.limit]
+        samples_by_name = dataset.get_samples_by_name()
+        dataset_name = "FGVC-Aircraft"
+
+    else:
+        raise ValueError(f"Unsupported dataset: {dataset_type}")
+
     dataloader = DataLoader(
         dataset,
         batch_size=args.batch_size,
@@ -726,6 +745,9 @@ def main() -> None:
         pin_memory=args.device.startswith("cuda"),
     )
 
+    # ------------------------------------------------------------------
+    #  Model & evaluation (dataset-agnostic)
+    # ------------------------------------------------------------------
     print("Building model...")
     model, model_meta = build_model(
         model_kind=args.model_kind,
@@ -736,15 +758,15 @@ def main() -> None:
     title = args.title
     if not title:
         if args.model_kind == "lastvit":
-            title = "LAST-ViT on ImageNet-1k"
+            title = f"LAST-ViT on {dataset_name}"
         else:
-            title = "ViT-B/16 on ImageNet-1k (Fully Supervised)"
+            title = f"ViT-B/16 on {dataset_name} (Fully Supervised)"
 
     print("Collecting foreground/background patch-score distributions...")
     fg_scores, bg_scores, diagnostics = collect_distributions(
         model=model,
         dataloader=dataloader,
-        samples_by_name={sample.image_name: sample for sample in samples},
+        samples_by_name=samples_by_name,
         mask_cache_dir=mask_cache_dir,
         force_sam2=args.force_sam2,
         skip_sam2=args.skip_sam2,
@@ -752,7 +774,6 @@ def main() -> None:
         sam_model_id=args.sam_model_id,
         device=args.device,
         majority_ratio=args.majority_ratio,
-        transformers_overlay=args.transformers_overlay,
     )
 
     summary = summarize_distribution(fg_scores=fg_scores, bg_scores=bg_scores, bins=args.bins)
@@ -760,19 +781,29 @@ def main() -> None:
     output_json = Path(args.output_json)
     make_plot(summary=summary, out_path=output_plot, title=title)
 
+    # ------------------------------------------------------------------
+    #  Payload
+    # ------------------------------------------------------------------
     payload = {
-        "imagenet_val_dir": str(val_dir),
-        "label_dir": str(label_dir),
+        "dataset": dataset_type,
         "mask_cache_dir": str(mask_cache_dir),
         "foreground_proxy": "sam2_mask_majority",
         "majority_ratio": args.majority_ratio,
         "max_bbox_area_ratio": args.max_bbox_area_ratio,
-        "num_discovered_samples": len(samples),
         "model": model_meta,
         "diagnostics": diagnostics,
         "summary": summary,
         "plot_path": str(output_plot),
     }
+    if dataset_type == "imagenet":
+        payload["imagenet_val_dir"] = str(val_dir)
+        payload["label_dir"] = str(label_dir)
+        payload["num_discovered_samples"] = len(samples)
+    elif dataset_type == "cub":
+        payload["cub_root"] = str(args.cub_root)
+    elif dataset_type == "fgvc":
+        payload["fgvc_root"] = str(args.fgvc_root)
+
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
