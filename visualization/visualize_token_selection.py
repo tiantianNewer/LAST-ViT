@@ -14,12 +14,15 @@ import torch.nn.functional as F
 import numpy as np
 import matplotlib.pyplot as plt
 from torchvision.models.vision_transformer import VisionTransformer
-from torchvision.datasets import ImageNet
 from torchvision.transforms import transforms as T
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 import os
 from collections import defaultdict
+
+from dataloader.imagenet import ImageNetValDataset
+from dataloader.CUB import CUBDataset
+from dataloader.fgvc import FGVCAircraftDataset
 
 
 class dense_vit_with_tracking(VisionTransformer):
@@ -29,7 +32,7 @@ class dense_vit_with_tracking(VisionTransformer):
         self.cached_kernel = None
         self.token_selection_counts = defaultdict(lambda: defaultdict(int))
         self.enable_tracking = False
-        self.k_values = [1]
+        self.k_values = [1] # [1, 2, 5, ……]
         self.sample_images = []
         self.sample_count = 0
         self.max_samples = 5
@@ -58,8 +61,8 @@ class dense_vit_with_tracking(VisionTransformer):
         x = x * (gs_k)
         x = torch.fft.ifftshift(x, dim=-1)
         x = torch.fft.ifft(x, dim=-1).real
-        diff = x_detach / torch.abs(x - x_detach) 
-        
+        diff = x_detach / torch.abs(x - x_detach).clamp_min(1e-6)
+
         # If tracking is enabled, record selections for different k values
         if self.enable_tracking:
             # diff shape: [batch_size, num_tokens, hidden_dim]
@@ -78,8 +81,7 @@ class dense_vit_with_tracking(VisionTransformer):
                         for c in range(num_channels):
                             selected_tokens = indices[b, :, c].cpu().numpy()
                             for token_idx in selected_tokens:
-                                if 0 <= token_idx < diff.shape[1]:  # Ensure valid index
-                                    self.token_selection_counts[k][int(token_idx)] += 1
+                                self.token_selection_counts[k][int(token_idx)] += 1
         
         # Original logic: select k=1
         _, indices = torch.topk(diff, k=1, dim=1, largest=True)
@@ -112,28 +114,29 @@ class dense_vit_with_tracking(VisionTransformer):
             x = x * (gs_k)
             x = torch.fft.ifftshift(x, dim=-1)
             x = torch.fft.ifft(x, dim=-1).real
-            diff = x_detach / torch.abs(x - x_detach)
-            
+            diff = x_detach / torch.abs(x - x_detach).clamp_min(1e-6)
+
             # For each channel, count selected tokens
             # diff shape: [1, num_tokens, hidden_dim]
             token_selection_counts = defaultdict(int)
             k = self.k_values[0]  # Use the first k value (should be 1)
             if k <= diff.shape[1]:
-                _, indices = torch.topk(diff, k=k, dim=1, largest=True)  # [1, k, hidden_dim]
+                _, indices = torch.topk(diff, k=k, dim=1, largest=True)  # indices:[1, k, hidden_dim(hit whitch patch)]
                 # indices: [1, k, hidden_dim]
-                # Note: the same token may be selected by multiple channels, counted multiple times
+                # Note: the same token may be selected by multiple channels from different patches, counted multiple times
                 num_channels = indices.shape[2]
                 for c in range(num_channels):
-                    selected_tokens = indices[0, :, c].cpu().numpy()
+                    selected_tokens = indices[0, :, c].cpu().numpy() # selected_tokens(selected_patches):[1, patch_num, hidden_dim]
                     for token_idx in selected_tokens:
-                        if 0 <= token_idx < diff.shape[1]:  # Ensure valid index
                             token_selection_counts[int(token_idx)] += 1
             
             return token_selection_counts
 
 
-def load_model_and_data(imagenet_root, num_samples=1000, batch_size=32, checkpoint_path=None):
-    """Load model and data."""
+def load_model_and_data(dataset_type, num_samples=1000, batch_size=32, checkpoint_path='ViT_190k.pth',
+                        imagenet_root='imagenet', imagenet_label_dir='', imagenet_meta_file='',
+                        cub_root=None, fgvc_root=None):
+    """Load model and data for the specified dataset type."""
     # Create model
     model = dense_vit_with_tracking(
         image_size=224,
@@ -148,7 +151,7 @@ def load_model_and_data(imagenet_root, num_samples=1000, batch_size=32, checkpoi
     # Load pretrained weights if available
     if checkpoint_path and os.path.exists(checkpoint_path):
         print(f"Loading pretrained weights: {checkpoint_path}")
-        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+        checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
         
         # Handle weight name prefix issues
         state_dict = checkpoint
@@ -203,39 +206,36 @@ def load_model_and_data(imagenet_root, num_samples=1000, batch_size=32, checkpoi
         T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
     ])
     
-    try:
-        dataset = ImageNet(root=imagenet_root, split='val', transform=transform)
-        # Limit sample count
-        indices = torch.randperm(len(dataset))[:num_samples]
-        dataset = torch.utils.data.Subset(dataset, indices)
-        dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=4)
-        return model, dataloader
-    except Exception as e:
-        print(f"Cannot load ImageNet dataset: {e}")
-        print("Using random data instead")
-        # Creating random data
-        class RandomDataset(torch.utils.data.Dataset):
-            def __init__(self, num_samples, transform):
-                self.num_samples = num_samples
-                self.transform = transform
-            
-            def __len__(self):
-                return self.num_samples
-            
-            def __getitem__(self, idx):
-                # Generating random images
-                img = torch.randn(3, 224, 224)
-                label = torch.randint(0, 1000, (1,)).item()
-                return img, label
-        
-        dataset = RandomDataset(num_samples, transform)
-        dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=4)
-        return model, dataloader
+    if dataset_type == 'imagenet':
+        val_dir = os.path.join(imagenet_root, 'val')
+        dataset = ImageNetValDataset(
+            val_dir=val_dir, val_label_dir=imagenet_label_dir,
+            meta_file=imagenet_meta_file, transform=transform,
+            return_bbox=False, filter_multi_objects=False
+        )
+    elif dataset_type == 'cub':
+        dataset = CUBDataset(
+            root_dir=cub_root, transform=transform,
+            is_train=False, return_bbox=False, filter_bbox=False
+        )
+    elif dataset_type == 'fgvc':
+        dataset = FGVCAircraftDataset(
+            data_dir=fgvc_root, transform=transform,
+            split='val', return_bbox=False, filter_bbox=False
+        )
+    else:
+        raise ValueError(f"Unknown dataset type: {dataset_type}")
+
+    # Limit sample count
+    indices = torch.randperm(len(dataset))[:num_samples]
+    subset = torch.utils.data.Subset(dataset, indices)
+    dataloader = DataLoader(subset, batch_size=batch_size, shuffle=False, num_workers=4)
+    return model, dataloader
 
 
 def visualize_token_selection(token_counts_dict, num_tokens=196, save_path='token_selection_visualization.png'):
     """Visualize token selection patterns for different k values."""
-    k_values = sorted(token_counts_dict.keys())
+    k_values = token_counts_dict.keys()
     num_k = len(k_values)
     
     # Create subplots - heatmaps
@@ -251,15 +251,10 @@ def visualize_token_selection(token_counts_dict, num_tokens=196, save_path='toke
         counts = token_counts_dict[k]
         # Create token position frequency array
         token_freq = np.zeros(num_tokens)
-        for token_idx, count in counts.items():
-            if token_idx < num_tokens:
-                token_freq[token_idx] = count
+        token_freq[list(counts.keys())] = list(counts.values())
         
         # Normalize to [0, 1]
-        if token_freq.max() > 0:
-            token_freq_normalized = token_freq / token_freq.max()
-        else:
-            token_freq_normalized = token_freq
+        token_freq_normalized = token_freq / token_freq.max()
         
         # Reshape to 2D (14x14 for ViT-B/16)
         grid_size = int(np.sqrt(num_tokens))
@@ -290,8 +285,6 @@ def visualize_token_selection(token_counts_dict, num_tokens=196, save_path='toke
         counts = token_counts_dict[k]
         # Get top_n most selected tokens
         sorted_tokens = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:top_n]
-        if len(sorted_tokens) == 0:
-            continue
         token_indices = [t[0] for t in sorted_tokens]
         token_counts = [t[1] for t in sorted_tokens]
         
@@ -320,9 +313,7 @@ def visualize_token_selection(token_counts_dict, num_tokens=196, save_path='toke
     for idx, k in enumerate(k_values):
         counts = token_counts_dict[k]
         token_freq = np.zeros(num_tokens)
-        for token_idx, count in counts.items():
-            if token_idx < num_tokens:
-                token_freq[token_idx] = count
+        token_freq[list(counts.keys())] = list(counts.values())
         
         # Plot histogram
         axes[idx].hist(token_freq, bins=50, alpha=0.7, edgecolor='black')
@@ -359,18 +350,9 @@ def visualize_mask_on_image(image_tensor, mask, patch_size=16, image_size=224, l
     mask_2d = mask.reshape(grid_size, grid_size)
     
     # Expand mask to image size
-    mask_img = np.zeros((image_size, image_size), dtype=bool)
     patch_h = image_size // grid_size
     patch_w = image_size // grid_size
-    
-    for i in range(grid_size):
-        for j in range(grid_size):
-            if mask_2d[i, j] > 0:
-                h_start = i * patch_h
-                h_end = min((i + 1) * patch_h, image_size)
-                w_start = j * patch_w
-                w_end = min((j + 1) * patch_w, image_size)
-                mask_img[h_start:h_end, w_start:w_end] = True
+    mask_img = np.kron(mask_2d, np.ones((patch_h, patch_w), dtype=bool))
     
     # Copy original image
     result = img_np.copy()
@@ -380,7 +362,7 @@ def visualize_mask_on_image(image_tensor, mask, patch_size=16, image_size=224, l
     deep_red = np.array([1.0, 0.4, 0.4])  # Deep red [R, G, B]
     fill_alpha = 0.5  # Fill alpha
     result = result * (1 - fill_alpha * mask_3d) + deep_red * fill_alpha * mask_3d
-    
+    '''
     # Find external contour: mask pixels adjacent to background
     # Manual dilation (3x3 structuring element)
     dilated = np.zeros_like(mask_img)
@@ -408,7 +390,7 @@ def visualize_mask_on_image(image_tensor, mask, patch_size=16, image_size=224, l
         result[y_start:y_end, x_start:x_end, 0] = 1.0  # red channel
         result[y_start:y_end, x_start:x_end, 1] = 0.0  # green channel
         result[y_start:y_end, x_start:x_end, 2] = 0.0  # blue channel
-    
+    '''
     return np.clip(result, 0, 1)
 
 
@@ -472,10 +454,7 @@ def visualize_mask_progression(model, sample_images=None, num_tokens=196, output
             
             for idx, threshold in enumerate(thresholds):
                 # Create mask: 1 where channel count > threshold, 0 otherwise
-                mask = np.zeros(num_tokens)
-                for token_idx in range(num_tokens):
-                    if token_freq[token_idx] > threshold:
-                        mask[token_idx] = 1
+                mask = token_freq > threshold
                 
                 # Overlay mask on image
                 img_with_mask = visualize_mask_on_image(img_cpu, mask, patch_size=patch_size, image_size=image_size)
@@ -495,13 +474,31 @@ def main():
     """Main entry point."""
     import argparse
     parser = argparse.ArgumentParser(description='Visualize ViT token selection patterns')
+    parser.add_argument('--dataset', type=str, default='imagenet', choices=['imagenet', 'cub', 'fgvc'],
+                       help='Dataset to use (default: imagenet)')
+
+    # ImageNet arguments
     parser.add_argument('--imagenet-root', type=str, default='/2024233235/imagenet',
                        help='ImageNet dataset root directory')
+    parser.add_argument('--imagenet-label-dir', type=str, default='',
+                       help='ImageNet validation label (annotation) directory')
+    parser.add_argument('--imagenet-meta-file', type=str, default='',
+                       help='ImageNet meta file (val.txt)')
+
+    # CUB arguments
+    parser.add_argument('--cub-root', type=str, default=None,
+                       help='CUB-200-2011 dataset root directory')
+
+    # FGVC arguments
+    parser.add_argument('--fgvc-root', type=str, default=None,
+                       help='FGVC-Aircraft dataset root directory')
+
+    # General arguments
     parser.add_argument('--num-samples', type=int, default=500,
                        help='Number of samples')
     parser.add_argument('--batch-size', type=int, default=32,
                        help='Batch size')
-    parser.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu',
+    parser.add_argument('--device', type=str, default='cuda',
                        help='Device (cuda/cpu)')
     parser.add_argument('--output-dir', type=str, default='./visualize',
                        help='Output directory')
@@ -524,22 +521,31 @@ def main():
     
     # Load model and data
     print("Loading model and data...")
-    model, dataloader = load_model_and_data(args.imagenet_root, args.num_samples, args.batch_size, args.checkpoint)
+    model, dataloader = load_model_and_data(
+        dataset_type=args.dataset,
+        num_samples=args.num_samples,
+        batch_size=args.batch_size,
+        checkpoint_path=args.checkpoint,
+        imagenet_root=args.imagenet_root,
+        imagenet_label_dir=args.imagenet_label_dir,
+        imagenet_meta_file=args.imagenet_meta_file,
+        cub_root=args.cub_root,
+        fgvc_root=args.fgvc_root
+    )
     model = model.to(args.device)
     model.enable_tracking = True
-    
-    print(f"Model loaded, num patch tokens: {(224 // 16) ** 2}")
-    print()
     
     # Run inference, visualize each sample immediately
     print("Running inference and tracking token selections...")
     model.eval()
     num_tokens = (224 // 16) ** 2  # ViT-B/16: 14x14 = 196
     sample_count = 0
+    print(f"Model loaded, num patch tokens: {num_tokens}")
+    print()
     
     with torch.no_grad():
-        for batch_idx, (images, labels) in enumerate(tqdm(dataloader, desc="Processing batch")):
-            images = images.to(args.device)
+        for batch_idx, batch in enumerate(tqdm(dataloader, desc="Processing batch")):
+            images = batch['image'].to(args.device)
             try:
                 cls_token, _ = model(images)
                 
@@ -556,11 +562,10 @@ def main():
                     # Create token position frequency array
                     token_freq = np.zeros(num_tokens)
                     for token_idx, count in token_counts.items():
-                        if token_idx < num_tokens:
-                            token_freq[token_idx] = count
+                        token_freq[token_idx] = count
                     
                     # Find max selection count for current image
-                    max_count = token_freq.max() if token_freq.max() > 0 else 1
+                    max_count = token_freq.max()
                     print(f"  Sample {sample_count} max channel selection count: {max_count:.1f}")
                     
                     # Define three thresholds
@@ -585,10 +590,7 @@ def main():
                         
                         for idx, threshold in enumerate(thresholds):
                             # Creating mask
-                            mask = np.zeros(num_tokens)
-                            for token_idx in range(num_tokens):
-                                if token_freq[token_idx] > threshold:
-                                    mask[token_idx] = 1
+                            mask = token_freq > threshold
                             
                             # Overlay mask on image
                             img_with_mask = visualize_mask_on_image(img_cpu, mask, patch_size=patch_size, image_size=image_size)
@@ -616,9 +618,9 @@ def main():
     # Print statistics
     print("Token Selection Statistics:")
     print("-" * 60)
-    for k in sorted(model.token_selection_counts.keys()):
+    for k in model.token_selection_counts.keys():
         counts = model.token_selection_counts[k]
-        total_selections = sum(counts.values())
+        total_selections = sum(counts.values()) # num_samples * hidden_dim
         unique_tokens = len(counts)
         print(f"k={k:2d}: total selections={total_selections:8d}, unique tokens={unique_tokens:3d}")
         # Show top-5 most selected tokens

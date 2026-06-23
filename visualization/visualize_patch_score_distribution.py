@@ -144,7 +144,7 @@ class LASTAggregator(nn.Module):
         low_pass_tokens = self.low_pass_filter(patch_tokens)
         stability_scores = self.stability_score(patch_tokens, low_pass_tokens)
         topk = min(self.topk, num_patches)
-        _, selected_indices = torch.topk(stability_scores, k=topk, dim=1, largest=True) # 遍历hidden_dim,在patch维度选最大的
+        _, selected_indices = torch.topk(stability_scores, k=topk, dim=1, largest=True) # 遍历hidden_dim（channels_dim）,在patch维度选最大的pixel
         selected_tokens = torch.gather(patch_tokens, 1, selected_indices)
         pooled = selected_tokens.mean(dim=1)
         vote_counts = self._vote_counts(selected_indices, num_patches) # 每个patch被hidden_dim个通道选中的次数
@@ -636,6 +636,7 @@ def collect_distributions(
             if patch_indices.size == 0:
                 num_images_skipped += 1
                 continue
+            
             # scores:[batch_size, patch_num]
             all_indices = np.arange(scores.shape[1], dtype=np.int64)
             background_mask = np.ones(scores.shape[1], dtype=bool)

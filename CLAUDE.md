@@ -33,9 +33,11 @@ python visualization/visualize_patch_score_distribution.py \
 
 # Visualize token selection patterns
 python visualization/visualize_token_selection.py \
-    --checkpoint ViT_190k.pth \
-    --num-samples 500 \
-    --output-dir ./visualize
+    --dataset cub \
+    --cub-root /path/to/cub \
+    --checkpoint /path/to/ViT_190k.pth \
+    --num-samples 50 \
+    --output-dir /path/to/output/dir
 ```
 
 ## Dependencies

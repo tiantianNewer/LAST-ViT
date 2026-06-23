@@ -232,7 +232,7 @@ class dense_vit(VisionTransformer):
         x = x * (gs_k)
         x = torch.fft.ifftshift(x, dim=-1)
         x = torch.fft.ifft(x, dim=-1).real
-        diff =  x_detach / torch.abs(x - x_detach) 
+        diff =  x_detach / torch.abs(x - x_detach).clamp_min(1e-6)
         _, indices = torch.topk(diff, k=1, dim=1, largest=True)
         sel_p = torch.gather(x_detach, 1, indices)
         cls_token = torch.mean(sel_p, dim=1)
