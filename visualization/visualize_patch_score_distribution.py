@@ -471,8 +471,8 @@ def resize_center_crop_mask(mask: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(mask_array > 0)
 
 
-def mask_to_patch_indices(mask: torch.Tensor, patch_size: int, majority_ratio: float) -> np.ndarray:
-    """Convert a binary mask into foreground patch indices using majority overlap."""
+def mask_to_foreground_mask(mask: torch.Tensor, patch_size: int, majority_ratio: float) -> np.ndarray:
+    """Convert a binary mask into a per-patch 1-D boolean foreground mask."""
     if mask.ndim != 2:
         raise ValueError(f"Expected a 2D mask, got shape={tuple(mask.shape)}")
     height, width = mask.shape
@@ -482,11 +482,8 @@ def mask_to_patch_indices(mask: torch.Tensor, patch_size: int, majority_ratio: f
     grid_w = width // patch_size
     patches = mask.view(grid_h, patch_size, grid_w, patch_size)
     covered = patches.sum(dim=(1, 3)).float() / float(patch_size * patch_size)
-    active = covered > majority_ratio # 通过patch内像素投票决定前景或背景
-    indices = torch.nonzero(active, as_tuple=False)
-    if indices.numel() == 0:
-        return np.empty((0,), dtype=np.int64)
-    return (indices[:, 0] * grid_w + indices[:, 1]).cpu().numpy().astype(np.int64)
+    active = (covered > majority_ratio).reshape(-1)  # (num_patches,)
+    return active.cpu().numpy()
 
 
 def smooth_density(hist: np.ndarray) -> np.ndarray:
@@ -628,26 +625,17 @@ def collect_distributions(
 
             # A patch counts as foreground only when most of its area is inside
             # the refined mask, matching the majority-overlap rule.
-            patch_indices = mask_to_patch_indices(
+            fg_mask = mask_to_foreground_mask(
                 mask=resize_center_crop_mask(mask),
                 patch_size=patch_size,
                 majority_ratio=majority_ratio,
             )
-            if patch_indices.size == 0:
-                num_images_skipped += 1
-                continue
-            
-            # scores:[batch_size, patch_num]
-            all_indices = np.arange(scores.shape[1], dtype=np.int64)
-            background_mask = np.ones(scores.shape[1], dtype=bool)
-            background_mask[patch_indices] = False
-            background_indices = all_indices[background_mask]
-            if background_indices.size == 0:
+            if not fg_mask.any() or fg_mask.all():
                 num_images_skipped += 1
                 continue
 
-            foreground_scores.append(scores[sample_idx, patch_indices])
-            background_scores.append(scores[sample_idx, background_indices])
+            foreground_scores.append(scores[sample_idx, fg_mask])
+            background_scores.append(scores[sample_idx, ~fg_mask])
             num_images_used += 1
 
         if (batch_idx + 1) % 20 == 0:
